@@ -47,7 +47,7 @@ CRISES = [  # S&P 500 peak and trough closes, what happened, what it shows
      'A slow grind lower, so exposure came down month by month as volatility picked up.')]
 # photo: a file in assets/ or a full image url
 # bio: education, internships, focus within the fund. rendered as html (innerHTML), not plain text
-BIO_LUCAS = ('<p>BSc in International Business from Maastricht University, now completing an MSc in Finance at Nova SBE.</p>'
+BIO_LUCAS = ('<p>BSc in International Business from Maastricht University, now completing an MSc in International Finance at Nova SBE.</p>'
              '<p>Internships at KPMG, PradoNeo and Montag &amp; Montag.</p>')
 BIO_BEN = ('<p>BSc from Maastricht University, now completing an MSc in Finance at Nova SBE.</p>'
            '<p>Internships at Simon-Kucher, DZ Bank and H.C.F. Hanse Corporate Finance.</p>')
