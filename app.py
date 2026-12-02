@@ -25,6 +25,7 @@ from statement import statement_pdf
 FUND, FUND_LONG = 'MVP Strategies', 'Managed Volatility Portfolio'
 REPO = 'https://github.com/Ben10Nova/FinancialModellingGroupN'
 RESPONSIBLE = ('Noah van Raay', 'c/o Nova School of Business and Economics', 'Rua da Holanda 1', '2775-405 Carcavelos, Portugal')   # imprint
+GOATCOUNTER = ''   # visit counter: your goatcounter.com site code (e.g. 'mvp-strategies'); empty = no banner, no counting
 COLAB = 'https://colab.research.google.com/github/Ben10Nova/FinancialModellingGroupN/blob/main/vol-control_pair_v1.ipynb'
 DEFAULTS = Params()
 CODE = hashlib.md5((Path(__file__).parent / 'strategy.py').read_bytes()).hexdigest()   # cache key: new code = new results
@@ -529,8 +530,10 @@ def home():
                 'an offer to buy or sell any security. Past performance does not predict future results.</p>'
                 '<p>We check our content carefully but give no guarantee that it is complete, correct or up to date. We are '
                 'not responsible for the content of external sites we link to.</p>'
-                '<p>Privacy: we don\'t set cookies or collect personal data ourselves. The sample mandate report stores nothing '
-                'you enter. The site runs on Streamlit Community Cloud, and fonts load from Google Fonts, which receives your '
+                '<p>Privacy: we don\'t set cookies or collect personal data ourselves. If you click OK on the banner, we count '
+                'your visit with GoatCounter: which pages were viewed, referrer, browser, screen size and country. It sets no '
+                'cookies and does not store your IP address. Without your OK nothing is counted. The sample mandate report '
+                'stores nothing you enter. The site runs on Streamlit Community Cloud, and fonts load from Google Fonts, which receives your '
                 'IP address when you visit.</p>'
                 '<p>Market data: Yahoo Finance.</p>'))
         if st.button('Data and method', type='tertiary'):
@@ -1394,6 +1397,45 @@ Object.assign(f.style, {{display: 'block', opacity: 1, position: 'fixed', inset:
 </script>""", height=0)
 
 
+def counter(path):
+    """consent banner; after OK, every page view is counted with goatcounter (no cookies, no ip stored).
+    the iframe only reloads when path changes, so one count per page view, not per widget rerun."""
+    if not GOATCOUNTER:
+        return
+    components.html(f"""<!-- {path} -->
+<script>
+const d = parent.document, KEY = 'mvp-consent', PATH = '/{path}';
+let v; try {{ v = parent.localStorage.getItem(KEY); }} catch (e) {{}}
+function count() {{
+  const go = () => parent.goatcounter.count({{ path: PATH }});
+  if (parent.goatcounter && parent.goatcounter.count) return go();
+  if (d.getElementById('gc')) return setTimeout(count, 300);
+  const s = d.createElement('script');
+  s.id = 'gc'; s.async = true; s.src = 'https://gc.zgo.at/count.js';
+  s.dataset.goatcounter = 'https://{GOATCOUNTER}.goatcounter.com/count';
+  s.dataset.goatcounterSettings = '{{"no_onload": true}}';
+  s.onload = go; d.head.appendChild(s);
+}}
+function save(x) {{ try {{ parent.localStorage.setItem(KEY, x); }} catch (e) {{}} d.getElementById('consent')?.remove(); if (x === 'yes') count(); }}
+if (v === 'yes') count();
+else if (v !== 'no' && !d.getElementById('consent')) {{
+  const b = d.createElement('div');
+  b.id = 'consent';
+  b.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:999991;max-width:520px;margin:0 auto;background:#fff;'
+    + 'border:1px solid #dde3ea;border-radius:14px;box-shadow:0 8px 30px rgba(14,26,43,.12);padding:16px 18px;'
+    + 'font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;color:#0e1a2b;display:flex;gap:14px;align-items:center;flex-wrap:wrap';
+  b.innerHTML = '<span style="flex:1 1 260px">Can we count your visit? We only see which pages are viewed, no cookies, no names.</span>'
+    + '<span style="display:flex;gap:8px"><button data-x="no">No thanks</button><button data-x="yes">OK</button></span>';
+  b.querySelectorAll('button').forEach(x => {{
+    x.style.cssText = 'font:inherit;padding:7px 16px;border-radius:999px;cursor:pointer;border:1px solid #0e1a2b;'
+      + (x.dataset.x === 'yes' ? 'background:#0e1a2b;color:#fff' : 'background:#fff;color:#0e1a2b');
+    x.onclick = () => save(x.dataset.x);
+  }});
+  d.body.appendChild(b);
+}}
+</script>""", height=0)
+
+
 page = lambda f, t, u: st.Page(f, title=t, url_path=u)
 nav = st.navigation({'': [st.Page(home, title='Home', default=True), page(assumptions, 'Test your assumptions', 'assumptions'),
                           page(team, 'Team', 'team')],              # shown after the groups, see the css order rules
@@ -1407,6 +1449,7 @@ nav = st.navigation({'': [st.Page(home, title='Home', default=True), page(assump
                                              page(monte_carlo, 'Monte Carlo', 'monte-carlo')]},
                     position='top')
 loader(f"{nav.url_path}|{st.session_state.get('params', DEFAULTS)}")
+counter(nav.url_path)
 nav.run()
 html(f'<div class="site-foot"><p>{FUND} is a student project for the course 2270 Financial Modeling at Nova SBE. It is not an '
      'investment firm and offers no investment services. All performance figures are simulated: a backtest from January 2006 '
