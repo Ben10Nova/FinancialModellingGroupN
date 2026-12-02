@@ -183,7 +183,7 @@ def simulate(px, p, targets, use_spy=True, lag=1, vol_budget=True):
         spread_returns[i + p.pair_vol_days + delay - 1] = weights[1:] @ day_returns[1:]
         cash = 1 - weights.sum()
         cash_rate = rf[i] + (p.fin_spread / 252 if cash < 0 else 0)
-        gross = weights @ day_returns + cash * cash_rate
+        gross = weights @ day_returns + cash * cash_rate        # weights set at close t-1 earn day t: lecture 4's position.shift(1)
         gross -= np.abs(np.minimum(weights, 0)).sum() * p.short_fee / 252
         drift = weights * (1 + day_returns) / (1 + gross)
         target = drift.copy()
@@ -196,7 +196,7 @@ def simulate(px, p, targets, use_spy=True, lag=1, vol_budget=True):
             target[0] = min(budget / spy_vol[i], p.max_lev)
         if i == 0 or (targets[i] != targets[i - 1]).any():
             target[1:] = targets[i]
-        turnover = np.abs(target - drift).sum()
+        turnover = np.abs(target - drift).sum()                 # |change in position| x cost, as in lecture 4
         rows.append((gross, gross - turnover * p.cost, turnover, target[0], np.abs(target).sum(), *target))
         weights = target
 
@@ -221,21 +221,29 @@ def wealth(r):
     return pd.concat([pd.Series(1.0, index=[w.index[0] - pd.Timedelta(days=1)]), w])
 
 
+def drawdown(w):
+    """DD_t = (HWM_t - P_t) / HWM_t with HWM_t = max_{s<=t} P_s (formula sheet). the initial $1 counts as the first peak"""
+    hwm = w.cummax().clip(lower=1)
+    return (hwm - w) / hwm
+
+
 def stats(r_m, rf_m, bench_m):
+    """monthly returns. means x12, volatilities x sqrt(12), beta not annualised (lecture 3)"""
     rf, b = rf_m.loc[r_m.index], bench_m.loc[r_m.index]
     ex, bex = r_m - rf, b - rf
-    ols = sm.OLS(ex, sm.add_constant(bex)).fit()
-    a, beta = ols.params.iloc[0], ols.params.iloc[1]
-    w = (1 + r_m).cumprod()
+    beta = ex.cov(bex) / bex.var()                              # beta = cov(R_ex, R_M,ex) / var(R_M,ex)
+    a = ex.mean() - beta * bex.mean()                           # alpha = E[R_ex] - beta E[R_M,ex]
+    eps = ex - a - beta * bex                                   # idiosyncratic part of R_ex = alpha + beta R_M,ex + eps
+    t_alpha = sm.OLS(ex, sm.add_constant(bex)).fit().tvalues.iloc[0]   # same regression, only for alpha's t-stat
     return pd.Series({
         'Ann. avg return': r_m.mean() * 12,
         'Ann. volatility': r_m.std() * np.sqrt(12),
-        'Sharpe ratio': ex.mean() / ex.std() * np.sqrt(12),
+        'Sharpe ratio': ex.mean() / ex.std() * np.sqrt(12),     # E(R - Rf) / sigma(R - Rf), monthly x sqrt(12)
         'Alpha (ann.)': a * 12,
-        'Alpha t-stat': ols.tvalues.iloc[0],
+        'Alpha t-stat': t_alpha,
         'Beta': beta,
-        'Information ratio': a / ols.resid.std() * np.sqrt(12),
-        'Max drawdown (monthly)': (w / w.cummax().clip(lower=1) - 1).min(),
+        'Information ratio': a / eps.std() * np.sqrt(12) if eps.std() > 0 else np.nan,   # IR = alpha / sigma(eps)
+        'Max drawdown (monthly)': -drawdown((1 + r_m).cumprod()).max(),
     })
 
 
@@ -254,7 +262,7 @@ def var_es(r_m, level):
 def risk_stats(r_m, rf_m, bench_m):
     """tail risk and client-facing ratios, monthly returns. var/cvar are losses (positive = loss) over one month"""
     rf, b = rf_m.loc[r_m.index], bench_m.loc[r_m.index]
-    ex, act = r_m - rf, r_m - b
+    ex, act = r_m - rf, r_m - b                                 # act = R - R_b, the tracking difference
     w = (1 + r_m).cumprod()
     S, K = r_m.skew(), r_m.kurt()                               # sample skew, excess kurtosis
     cf = lambda z: z + (z**2 - 1) * S / 6 + (z**3 - 3 * z) * K / 24 - (2 * z**3 - 5 * z) * S**2 / 36   # cornish-fisher
@@ -273,13 +281,113 @@ def risk_stats(r_m, rf_m, bench_m):
         'Worst month': r_m.min(),
         'Positive months': (r_m > 0).mean(),
         'Sortino ratio': ex.mean() / np.sqrt((ex.clip(upper=0) ** 2).mean()) * np.sqrt(12),
-        'Calmar ratio': (w.iloc[-1] ** (12 / len(r_m)) - 1) / -(w / w.cummax().clip(lower=1) - 1).min(),
+        'Calmar ratio': (w.iloc[-1] ** (12 / len(r_m)) - 1) / drawdown(w).max(),
         'Upside capture': r_m[up].mean() / b[up].mean(),
         'Downside capture': r_m[dn].mean() / b[dn].mean(),
         'Tracking error': act.std() * np.sqrt(12),
-        'Active IR (vs S&P 500 TR)': act.mean() / act.std() * np.sqrt(12) if act.std() > 0 else np.nan,
+        'Active IR (vs S&P 500 TR)': act.mean() / act.std() * np.sqrt(12) if act.std() > 0 else np.nan,   # E(R - Rb) / sigma(R - Rb)
         'Alpha t-stat, Newey-West': hac.tvalues.iloc[0] if act.std() > 0 else np.nan,
     })
+
+
+def pension_mix(r_m, rf_m, bench_m, share=0.20, fee=0.005, size=100e6):
+    """a pension scheme's us equity sleeve of `size` dollars: `share` of it replaced by the strategy (net of an annual
+    management fee, charged monthly), the rest left in the s&p 500 tr, back to the target split at each month-end.
+    returns the mixed monthly returns and a table against keeping the whole sleeve in the s&p 500 tr"""
+    b = bench_m.loc[r_m.index]
+    mix = share * (r_m - fee / 12) + (1 - share) * b
+
+    def col(m):
+        w = (1 + m).cumprod()
+        s, r = stats(m, rf_m, bench_m), risk_stats(m, rf_m, bench_m)
+        y08 = m.loc['2008'] if (m.index.year == 2008).any() else None
+        before08 = w.loc[:'2007'].iloc[-1] if (m.index.year < 2008).any() else 1.0
+        return pd.Series({
+            'Ann. avg return': s['Ann. avg return'], 'Ann. volatility': s['Ann. volatility'],
+            'Sharpe ratio': s['Sharpe ratio'], 'Beta': s['Beta'], 'Max drawdown (monthly)': s['Max drawdown (monthly)'],
+            'Upside capture': r['Upside capture'], 'Downside capture': r['Downside capture'],
+            'Tracking error': r['Tracking error'],
+            'Return in 2008': (1 + y08).prod() - 1 if y08 is not None else np.nan,
+            'Value at the end ($)': size * w.iloc[-1],
+            'Change in 2008 ($)': size * before08 * ((1 + y08).prod() - 1) if y08 is not None else np.nan,
+            'Largest fall from a peak ($)': -size * (w.cummax().clip(lower=1) - w).max(),     # (HWM - P) in dollars
+        })
+    return mix, pd.DataFrame({'With the strategy': col(mix), 'All in the S&P 500 TR': col(b)})
+
+
+def pension_daily(net_d, bench_d, share=0.20, fee=0.005):
+    """the same sleeve day by day: back to the target split at each month-end, weights drift in between, the month's fee
+    is taken at the month-end close. month-end values equal pension_mix exactly; used for the crisis windows"""
+    b = bench_d.loc[net_d.index]
+    month = net_d.index.to_period('M')
+    rel = share * (1 + net_d).groupby(month).cumprod() + (1 - share) * (1 + b).groupby(month).cumprod()
+    last = ~month.duplicated(keep='last')
+    rel[last] -= share * fee / 12
+    start = rel[last].cumprod().shift(1, fill_value=1.0)                 # sleeve value at the start of each month
+    value = pd.Series(start.to_numpy(), index=month[last]).reindex(month).to_numpy() * rel
+    return value / value.shift(1, fill_value=1.0) - 1
+
+
+def funding(r_m, equity=0.40, start=1.0, liab=0.05, years=7):
+    """funding level = assets / liabilities, month by month. `equity` of the assets is the us equity sleeve (returns r_m),
+    the rest a liability-hedging portfolio that earns what the liabilities grow by, so interest-rate moves cancel out.
+    liabilities grow at `liab` a year; benefit payments and new accruals are left out. back to `equity` at each month-end.
+    at each december month-end the sponsor pays down a deficit by 1/`years` (the us pension protection act amortises a
+    shortfall over 7 years). returns the funding level and the sponsor's top-ups as a share of the starting liabilities"""
+    c = (1 + liab) ** (1 / 12) - 1
+    fr, level, top_up = start, [], []
+    for d, r in r_m.items():
+        fr *= 1 + equity * (r - c) / (1 + c)                         # assets earn equity * r + (1 - equity) * c
+        pay = (1 - fr) / years if d.month == 12 and fr < 1 else 0.0
+        fr += pay
+        level.append(fr)
+        top_up.append(pay)
+    liabilities = (1 + c) ** np.arange(1, len(r_m) + 1)              # relative to the start
+    return pd.DataFrame({'funding': level, 'top_up': np.array(top_up) * liabilities}, index=r_m.index)
+
+
+def funding_summary(f, liabilities):
+    """the funding path in numbers; top-ups in dollars for starting liabilities of `liabilities`"""
+    y08 = f.funding[f.index.year == 2008]
+    return pd.Series({
+        'Lowest funding level': f.funding.min(),
+        'Funding level at the end of 2008': y08.iloc[-1] if len(y08) else np.nan,
+        'Months below 100%': int((f.funding < 1).sum()),
+        'Funding level at the end': f.funding.iloc[-1],
+        'Sponsor top-ups, total ($)': f.top_up.sum() * liabilities,
+        'Largest top-up in one year ($)': f.top_up.max() * liabilities,
+        'Years with a top-up': int((f.top_up > 0).sum()),
+    })
+
+
+def pension_mc(mix_m, bench_m, months=120, paths=10_000, block=12, seed=42, equity=0.40, start=1.0, liab=0.05, years=7):
+    """block bootstrap of the sleeve with the strategy and the sleeve all in the s&p 500 tr (12-month blocks, both from the
+    same months, same draws as monte_carlo), and the funding level on every path. funding rules as in funding()"""
+    X = np.column_stack([mix_m, bench_m.loc[mix_m.index]])
+    starts = np.random.default_rng(seed).integers(0, len(X) - block + 1, size=(paths, months // block))
+    sim = X[(starts[..., None] + np.arange(block)).reshape(paths, -1)]          # paths x months x (with strategy, s&p)
+    W = np.cumprod(1 + sim, axis=1)
+    c = (1 + liab) ** (1 / 12) - 1
+    fr, low, paid = np.full((paths, 2), start), np.full((paths, 2), start), np.zeros((paths, 2))
+    below90 = np.zeros((paths, 2), dtype=bool)
+    for t in range(sim.shape[1]):
+        fr = fr * (1 + equity * (sim[:, t] - c) / (1 + c))
+        if t % 12 == 11:                                                         # once a year, as in funding()
+            pay = np.where(fr < 1, (1 - fr) / years, 0.0)
+            fr, paid = fr + pay, paid + pay * (1 + c) ** (t + 1)
+        low, below90 = np.minimum(low, fr), below90 | (fr < 0.9)
+    pct = lambda a, k: np.percentile(a, k, axis=0)
+    table = pd.DataFrame({
+        'Wealth of $1: 5th percentile': pct(W[:, -1], 5), 'Wealth of $1: median': pct(W[:, -1], 50),
+        'Wealth of $1: 95th percentile': pct(W[:, -1], 95),
+        'Funding level after 10 years: median': pct(fr, 50), 'Lowest funding level: 5th percentile (bad case)': pct(low, 5),
+        'Probability funding falls below 90%': below90.mean(axis=0),
+        'Probability of any sponsor top-up': (paid > 0).mean(axis=0),
+        'Sponsor top-ups, share of liabilities: 95th percentile': pct(paid, 95),
+    }, index=['With the strategy', 'All in the S&P 500 TR']).T
+    head = dict(beats_sp=(W[:, -1, 0] > W[:, -1, 1]).mean())
+    fan = dict(q=np.percentile(W, [5, 25, 50, 75, 95], axis=0), paths=W[:40, :, 0])
+    return table, head, fan
 
 
 def rolling_greeks(r_m, rf_m, bench_m, n=60):
@@ -296,7 +404,8 @@ def monte_carlo(r_m, rf_m, bench_m, months=120, paths=10_000, block=12, seed=42)
     starts = np.random.default_rng(seed).integers(0, len(X) - block + 1, size=(paths, months // block))
     sim = X[(starts[..., None] + np.arange(block)).reshape(paths, -1)]          # paths x months x 3
     W = np.cumprod(1 + sim[..., :2], axis=1)
-    dd = (W / np.maximum(np.maximum.accumulate(W, axis=1), 1) - 1).min(axis=1)
+    hwm = np.maximum(np.maximum.accumulate(W, axis=1), 1)                         # high water mark, $1 start included
+    dd = -((hwm - W) / hwm).max(axis=1)                                           # max drawdown per path (negative)
     ex = sim[..., :2] - sim[..., 2:]
     sharpe = ex.mean(axis=1) / ex.std(axis=1, ddof=1) * np.sqrt(12)
     end = W[:, -1]
