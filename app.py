@@ -1397,6 +1397,35 @@ Object.assign(f.style, {{display: 'block', opacity: 1, position: 'fixed', inset:
 </script>""", height=0)
 
 
+def terms_gate():
+    """full-page clickwrap shown once: the visitor must accept the terms before the site is usable.
+    acceptance is stored in their own browser (localStorage). documents the claim; stores no data."""
+    components.html("""<!-- terms -->
+<script>
+const d = parent.document, KEY = 'mvp-terms';
+let ok; try { ok = parent.localStorage.getItem(KEY) === 'yes'; } catch (e) {}
+if (!ok && !d.getElementById('terms')) {
+  const o = d.createElement('div');
+  o.id = 'terms';
+  o.style.cssText = 'position:fixed;inset:0;z-index:999995;background:rgba(7,26,58,.55);backdrop-filter:blur(3px);'
+    + 'display:flex;align-items:center;justify-content:center;padding:20px;font:15px/1.6 "IBM Plex Sans",system-ui,sans-serif;color:#0e1a2b';
+  o.innerHTML = '<div style="max-width:520px;background:#fff;border-radius:18px;box-shadow:0 20px 60px rgba(7,26,58,.35);padding:28px 30px">'
+    + '<h2 style="font:500 26px/1.2 Newsreader,Georgia,serif;margin:0 0 16px">Terms of use</h2>'
+    + '<p style="margin:0 0 12px">MVP Strategies is a student project for the course 2270 Financial Modeling at Nova SBE. '
+    + 'The content on this site \u2014 text, charts, strategy, code and results \u2014 is the work of its authors.</p>'
+    + '<p style="margin:0 0 12px">You may read it for your own information. You may not copy, reproduce, republish or reuse any '
+    + 'part of it, in any form, without the authors\u2019 written permission. All rights reserved.</p>'
+    + '<p style="margin:0 0 20px">Nothing here is investment advice. All figures are hypothetical backtests. '
+    + 'By clicking Accept you agree to these terms.</p>'
+    + '<div style="display:flex;justify-content:flex-end"><button id="tok">Accept and enter</button></div></div>';
+  const btn = o.querySelector('#tok');
+  btn.style.cssText = 'font:inherit;padding:10px 22px;border-radius:999px;cursor:pointer;border:1px solid #0e1a2b;background:#0e1a2b;color:#fff';
+  btn.onclick = () => { try { parent.localStorage.setItem(KEY, 'yes'); } catch (e) {} o.remove(); };
+  d.body.appendChild(o);
+}
+</script>""", height=0)
+
+
 def counter(path):
     """consent banner; after OK, every page view is counted with goatcounter (no cookies, no ip stored).
     the iframe only reloads when path changes, so one count per page view, not per widget rerun."""
@@ -1449,6 +1478,7 @@ nav = st.navigation({'': [st.Page(home, title='Home', default=True), page(assump
                                              page(monte_carlo, 'Monte Carlo', 'monte-carlo')]},
                     position='top')
 loader(f"{nav.url_path}|{st.session_state.get('params', DEFAULTS)}")
+terms_gate()
 counter(nav.url_path)
 nav.run()
 html(f'<div class="site-foot"><p>{FUND} is a student project for the course 2270 Financial Modeling at Nova SBE. It is not an '
