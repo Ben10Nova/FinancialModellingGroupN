@@ -69,9 +69,9 @@ live = load_live()                                                    # live 202
 lr = run(live, Params(start='2026-01-01', end=str(live.index[-1].date())))
 assert len(lr['bt']) > 100
 done = [s for s in intraday_value(lr['bt'], live, lr['bench_d'], load_intraday())[:-1]]   # completed sessions
-for s in done:                       # 5-minute revaluation lands on the backtest's daily return (accruals aside)
-    day = s.index[-1].normalize()
-    assert abs(s.pf.iloc[-1] / s.pf.iloc[0] - 1 - lr['bt'].gross.loc[day]) < 3e-4, day
+for s in done:                       # 5-minute revaluation lands on the backtest's daily return. not exact: the last
+    day = s.index[-1].normalize()    # bar starts 15:55, before the closing auction, and cash interest is booked at the close
+    assert abs(s.pf.iloc[-1] / s.pf.iloc[0] - 1 - lr['bt'].gross.loc[day]) < 1e-3, day
 
 print(f'ok: app matches notebook (performance, risk profile, monte carlo), no look-ahead, all {opened.sum()} pair entries at |z| > {Params().z_in}, '
       f'live intraday matches daily on {len(done)} sessions')
