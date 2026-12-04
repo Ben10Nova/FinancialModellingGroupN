@@ -1,10 +1,16 @@
 # FinancialModelling
 
-Student number: 70689
+Ben Schittkowski - Student number: 70689
 
 Lucas Strobel – Student number: 78177
 
 Noah van Raay – Student number: 81173
+
+Henrik Trillhaas - Student number: 78392
+
+Chris Waskow - Student number: 78144
+
+Katharina Godon - Student number: 84725
 
 ## Backtest notebook
 
