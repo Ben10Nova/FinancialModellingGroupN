@@ -17,7 +17,7 @@ import streamlit.components.v1 as components
 
 from live import board
 from strategy import (ASSETS, Params, funding, funding_summary, intraday_value, load_intraday, load_live, load_prices, monthly,
-                      pair_targets, pension_daily, pension_mc, pension_mix, run, wealth)
+                      pair_targets, pension_daily, pension_mc, pension_mix, run, stats, wealth)
 from replay import replay
 from landing import landing
 from statement import statement_pdf
@@ -578,18 +578,35 @@ def thesis_spread():
             f'<span class="fig">{num(corr, "x")[0]}</span>.']
 
 
+def exposure_facts(res):
+    """gross exposure, why beta sits below the average equity exposure, and how much rests on 2020"""
+    bt, rf_m, bench_m = res['bt'], res['rf_m'], monthly(res['bench_d'])
+    ge, r_m = bt.gross_exposure, monthly(bt.net)
+    held = bt.w_spy.resample('ME').mean().reindex(bench_m.index)   # equity exposure held during each month
+    big = bench_m.abs() >= bench_m.abs().quantile(.8)               # the 20% of months with the largest S&P 500 moves
+    pr = res['pair_only'].net
+    pair_2020 = (1 + pr[pr.index.year == 2020]).prod() - 1 if (pr.index.year == 2020).any() else None
+    no20 = r_m[r_m.index.year != 2020]
+    return dict(avg=ge.mean(), above3=(ge > 3).mean(), peak=ge.max(), held=held.mean(), held_big=held[big].mean(),
+                held_rest=held[~big].mean(), pair_2020=pair_2020,
+                sharpe=res['table'].loc['Sharpe ratio', 'Strategy (net)'], alpha=res['table'].loc['Alpha (ann.)', 'Strategy (net)'],
+                no20=stats(no20, rf_m, bench_m) if pair_2020 is not None else None)
+
+
 def term_sheet():
     """the strategy as a pension consultant would read it: one row per question"""
     res = get_results(CODE, **asdict(DEFAULTS))
-    d = DEFAULTS
+    d, f = DEFAULTS, exposure_facts(res)
     rows = [
         ('Objective', 'Equity-like long-run growth with much smaller drawdowns than the S&amp;P 500, for the '
                       'return-seeking part of a pension scheme.'),
         ('Comparator', 'S&amp;P 500 total return index.'),
         ('Risk budget', f'{d.target_vol:.0%} annualised volatility for the whole portfolio.'),
         ('Instruments', 'SPY and the nine original Select Sector SPDR ETFs. Uninvested cash earns the 3-month T-bill rate.'),
-        ('Exposure', f'Equity up to {d.max_lev:.1f}x at each monthly reset. Gross exposure including the sector spread '
-                     f'reached {res["bt"].gross_exposure.max():.1f}x in the backtest.'),
+        ('Exposure', f'Equity up to {d.max_lev:.1f}x at each monthly reset. Gross exposure (longs plus shorts) averaged '
+                     f'{f["avg"]:.1f}x and peaked at {f["peak"]:.1f}x in the backtest, in calm markets with a spread trade open. '
+                     'The mandate needs a gross exposure limit above that peak, or a lower equity cap: at 1.5x the peak '
+                     'falls below 4x with a similar Sharpe ratio.'),
         ('Implementation', 'Needs short selling and leverage. EU schemes may borrow only temporarily for liquidity '
                            '(IORP II, Art. 19), so they would hold the strategy through an investment fund or use futures '
                            'and swaps instead of borrowed cash.'),
@@ -804,6 +821,10 @@ def performance_view(p, res):
     w_s, w_b = wealth(bt.net), wealth(bench)
     replay(res, p, DEFAULTS)                                       # lede + growth of $1 with year-by-year replay
     metrics_table(with_daily_dd(res['table'], bt, bench).rename(columns={'Strategy (net)': PF, 'S&P 500 TR': SP}), PF)
+    f = exposure_facts(res)
+    note(f'Beta is {res["table"].loc["Beta", "Strategy (net)"]:.2f} although equity exposure averaged {f["held"]:.2f}x: in the '
+         f'20% of months with the largest S&amp;P 500 moves the portfolio held {f["held_big"]:.2f}x, against {f["held_rest"]:.2f}x '
+         'in the other months, and those months drive beta.')
     chart('Drawdown, daily', [(PF, w_s, S1), (SP, w_b, S2)], kind='drawdown', h=2.2)
     rf_d = (get_prices()['^IRX'] / 100 / 252).shift(1).loc[bt.index]
     csv = monthly(pd.DataFrame({'portfolio_net': bt.net, 'portfolio_gross': bt.gross, 'equity_sleeve': res['spy_only'].net,
@@ -1019,7 +1040,9 @@ def live_board():
 def live_2026():
     heading('Live 2026')
     html('<p>We fixed the rules at the 31 Dec 2025 close and have not changed them since. This page runs them on 2026 data, '
-         'which played no part in designing the strategy, with the base-case assumptions.</p>')
+         'which played no part in designing the strategy, with the base-case assumptions. It starts like a new mandate on '
+         '1 January: no positions are carried over from 2025, so the spread sleeve waits for a fresh entry signal, just as '
+         'the backtest starts in January 2006.</p>')
     live_board()
     try:
         live = get_live()[0]
@@ -1139,11 +1162,20 @@ def risk():
     t = with_daily_dd(res['table'], res['bt'], res['bench_d'])
     mdd_m, mdd_d = (num(t.loc[k, 'Strategy (net)'])[0] for k in ('Max drawdown (monthly)', 'Max drawdown (daily)'))
     html('<h4>Main risks</h4>')
-    items([(None, f'Leverage and short selling are required. Gross exposure reached {res["bt"].gross_exposure.max():.1f}x in '
-                  'the backtest, and a scheme&rsquo;s rules may not allow this directly (see the term sheet under Investment approach).'),
+    f = exposure_facts(res)
+    items([(None, f'Leverage and short selling are required. Gross exposure (longs plus shorts) averaged {f["avg"]:.1f}x, was '
+                  f'above 3x on {f["above3"]:.0%} of trading days and peaked at {f["peak"]:.1f}x. It is highest in calm markets, '
+                  'when the equity position sits near its cap while a spread trade is open. A lower equity cap brings it down: '
+                  'try 1.5x under Test your assumptions. A scheme&rsquo;s rules may not allow this exposure directly (see the '
+                  'term sheet under Investment approach).'),
            (None, f'The largest fall was {mdd_m} measured at month-ends and {mdd_d} measured daily.'),
            (None, 'Selection bias: the rule for choosing the pair was written after we had seen defensive-sector pairs work. '
-                  'Other selection rules did not add value.'),
+                  'Re-estimated every year, it keeps picking defensive sectors and works with 1-, 3- or 5-year betas. A pair '
+                  'fixed once from 1999&ndash;2005 betas (energy and consumer staples) would have lost money.'),
+           *([(None, f'One year matters a lot for the spread sleeve: 2020 alone added {f["pair_2020"]:+.0%}. Without 2020 the '
+                     f'portfolio&rsquo;s Sharpe ratio is {f["no20"]["Sharpe ratio"]:.2f} (with it: {f["sharpe"]:.2f}) and its '
+                     f'alpha {num(f["no20"]["Alpha (ann.)"])[0]} a year (with it: {num(f["alpha"])[0]}).')]
+             if f['pair_2020'] is not None else []),
            (None, 'Exposure is reset once a month, so it reacts late to sudden volatility spikes, and low exposure after a crash '
                   'misses part of the rebound. For the same reason, realised daily volatility can run above the budget in spikes.'),
            (None, f'Short positions can be recalled, and the borrow fee is assumed fixed at {p.short_fee * 1e4:.0f} bp a year.'),
@@ -1302,7 +1334,8 @@ def mandate_pdf(size, tv, code=CODE):
 
 def mandate_report():
     heading('Sample mandate report')
-    note('Illustrative only: a simulated pension mandate, no capital is invested. The rules were frozen at the 31 Dec 2025 close.')
+    note('Illustrative only: a simulated pension mandate, no capital is invested. The rules were frozen at the 31 Dec 2025 close, '
+         'and the mandate opened then with no positions carried over.')
     ss = st.session_state
     size, tv = ss.get('mr_size', MANDATE), ss.get('mr_tv', DEFAULTS.target_vol)
     ss.setdefault('mr_view', 'Report')                             # state, not default=: save_settings also sets it
