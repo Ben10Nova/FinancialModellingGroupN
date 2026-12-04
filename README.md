@@ -1,5 +1,9 @@
 # FinancialModelling
 
+Live app: https://financialmodellinggroupn.streamlit.app
+
+Notebook: [open in Google Colab](https://colab.research.google.com/github/Ben10Nova/FinancialModellingGroupN/blob/main/vol-control_pair_v1.ipynb)
+
 Ben Schittkowski - Student number: 70689
 
 Lucas Strobel – Student number: 78177
